@@ -258,7 +258,7 @@ function detectOverlaySlots(img, targetW, targetH) {
     h: slotH,
   }));
 }
-function draw() {
+function draw(showHandles = true) {
   c.clearRect(0, 0, W, H);
   if (overlay) {
     c.fillStyle = "#ffffff";
@@ -332,6 +332,43 @@ function draw() {
     c.translate(s.x, s.y);
     c.rotate(s.r || 0);
     c.drawImage(s.img, -s.s / 2, -sh(s) / 2, s.s, sh(s));
+    c.restore();
+  }
+  if (showHandles && sel >= 0 && stickers[sel]) {
+    const s = stickers[sel],
+      hw = s.s / 2,
+      hh = sh(s) / 2,
+      ry = -hh - 36;
+    c.save();
+    c.translate(s.x, s.y);
+    c.rotate(s.r || 0);
+    c.strokeStyle = "#8b3dff";
+    c.lineWidth = 3;
+    c.strokeRect(-hw, -hh, s.s, sh(s));
+    c.beginPath();
+    c.moveTo(0, -hh);
+    c.lineTo(0, ry);
+    c.stroke();
+    c.fillStyle = "#fff";
+    for (const [cx, cy] of [
+      [-hw, -hh],
+      [hw, -hh],
+      [hw, hh],
+      [-hw, hh],
+    ]) {
+      c.beginPath();
+      c.arc(cx, cy, 10, 0, PI);
+      c.fill();
+      c.stroke();
+    }
+    c.beginPath();
+    c.arc(0, ry, 13, 0, PI);
+    c.fill();
+    c.stroke();
+    c.beginPath();
+    c.arc(0, ry, 6, 0.4, PI - 1.1);
+    c.lineWidth = 2.2;
+    c.stroke();
     c.restore();
   }
 }
@@ -482,7 +519,9 @@ $("ovx").onclick = () => {
   draw();
 };
 $("done").onclick = () => {
+  draw(false);
   $("ri").src = cv.toDataURL("image/png");
+  draw(true);
   $("res").style.display = "flex";
 };
 $("rc").onclick = () => ($("res").style.display = "none");
@@ -725,24 +764,11 @@ $("st").onclick = (e) => {
     img: pal[+i.dataset.i].img,
     x: W / 2,
     y: H / 2,
-    s: +$("sz").value,
+    s: 160,
     r: 0,
   });
   sel = stickers.length - 1;
-  $("rz").value = 0;
   draw();
-};
-$("rz").oninput = () => {
-  if (sel >= 0) {
-    stickers[sel].r = ($("rz").value * Math.PI) / 180;
-    draw();
-  }
-};
-$("sz").oninput = () => {
-  if (sel >= 0) {
-    stickers[sel].s = +$("sz").value;
-    draw();
-  }
 };
 $("sd").onclick = () => {
   if (sel >= 0) {
@@ -763,43 +789,109 @@ const pt = (e) => {
     y: ((e.clientY - r.top) * H) / r.height,
   };
 };
+const toLocal = (s, p) => {
+  const r = s.r || 0,
+    dx = p.x - s.x,
+    dy = p.y - s.y;
+  return {
+    lx: dx * Math.cos(r) + dy * Math.sin(r),
+    ly: -dx * Math.sin(r) + dy * Math.cos(r),
+  };
+};
+const hitHandle = (s, p) => {
+  const { lx, ly } = toLocal(s, p),
+    hw = s.s / 2,
+    hh = sh(s) / 2;
+  if (Math.hypot(lx, ly - (-hh - 36)) <= 22) return "rotate";
+  for (const [cx, cy] of [
+    [-hw, -hh],
+    [hw, -hh],
+    [hw, hh],
+    [-hw, hh],
+  ])
+    if (Math.hypot(lx - cx, ly - cy) <= 22) return "scale";
+  return null;
+};
+let mode = null,
+  dragStart = null;
 cv.style.touchAction = "none";
 cv.onpointerdown = (e) => {
   const p = pt(e);
+  if (sel >= 0 && stickers[sel]) {
+    const s = stickers[sel],
+      h = hitHandle(s, p);
+    if (h) {
+      mode = h;
+      dragStart = {
+        s0: s.s,
+        d0: Math.max(10, Math.hypot(p.x - s.x, p.y - s.y)),
+        r0: s.r || 0,
+        a0: Math.atan2(p.y - s.y, p.x - s.x),
+      };
+      cv.setPointerCapture(e.pointerId);
+      draw();
+      return;
+    }
+  }
   sel = -1;
+  mode = null;
   for (let i = stickers.length - 1; i >= 0; i--) {
-    const s = stickers[i];
-    const r = s.r || 0,
-      dx = p.x - s.x,
-      dy = p.y - s.y,
-      lx = dx * Math.cos(r) + dy * Math.sin(r),
-      ly = -dx * Math.sin(r) + dy * Math.cos(r);
+    const s = stickers[i],
+      { lx, ly } = toLocal(s, p);
     if (Math.abs(lx) < s.s / 2 && Math.abs(ly) < sh(s) / 2) {
       sel = i;
+      mode = "move";
+      dragStart = { ox: p.x - s.x, oy: p.y - s.y };
+      cv.setPointerCapture(e.pointerId);
       break;
     }
   }
-  drag = sel >= 0;
-  if (drag) {
-    $("sz").value = stickers[sel].s;
-    $("rz").value = Math.round(((stickers[sel].r || 0) * 180) / Math.PI);
-    cv.setPointerCapture(e.pointerId);
-  }
-};
-cv.onpointermove = (e) => {
-  if (!drag) return;
-  const p = pt(e);
-  stickers[sel].x = p.x;
-  stickers[sel].y = p.y;
   draw();
 };
-cv.onpointerup = () => {
-  drag = false;
+cv.onpointermove = (e) => {
+  const p = pt(e);
+  if (!mode) {
+    let cur = "default";
+    if (sel >= 0 && stickers[sel]) {
+      const h = hitHandle(stickers[sel], p);
+      if (h === "rotate") cur = "grab";
+      else if (h === "scale") cur = "nwse-resize";
+    }
+    if (cur === "default") {
+      for (let i = stickers.length - 1; i >= 0; i--) {
+        const s = stickers[i],
+          { lx, ly } = toLocal(s, p);
+        if (Math.abs(lx) < s.s / 2 && Math.abs(ly) < sh(s) / 2) {
+          cur = "move";
+          break;
+        }
+      }
+    }
+    cv.style.cursor = cur;
+    return;
+  }
+  const s = stickers[sel];
+  if (!s) return;
+  if (mode === "move") {
+    s.x = p.x - dragStart.ox;
+    s.y = p.y - dragStart.oy;
+  } else if (mode === "scale") {
+    const d = Math.max(10, Math.hypot(p.x - s.x, p.y - s.y));
+    s.s = Math.max(30, Math.min(560, dragStart.s0 * (d / dragStart.d0)));
+  } else if (mode === "rotate") {
+    s.r = dragStart.r0 + (Math.atan2(p.y - s.y, p.x - s.x) - dragStart.a0);
+  }
+  draw();
+};
+cv.onpointerup = cv.onpointercancel = () => {
+  mode = null;
 };
 // ===== 6. Export PDF (tanpa library) & simpan =====
 async function makePdf() {
+  draw(false);
   const blob = await new Promise((r) => cv.toBlob(r, "image/jpeg", 0.95)),
     jpg = new Uint8Array(await blob.arrayBuffer());
+  draw(true);
   const PW = 595.28,
     PH = 841.89,
     k = Math.min((PW - 40) / W, (PH - 40) / H),
