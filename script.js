@@ -471,7 +471,10 @@ $("rst").onclick = () => {
     ui();
   }
 };
-$("fi").onchange = () => {};
+$("fi").onchange = () => {
+  $("v").style.filter = $("fi").value;
+};
+$("v").style.filter = $("fi").value;
 $("up").onchange = async (e) => {
   const fs = [...e.target.files].slice(0, 4);
   let j = 0;
