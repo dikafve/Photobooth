@@ -1,15 +1,18 @@
 // ===== 1. Konstanta & elemen utama =====
 const W = 600,
-  H = 1800,
   SW = 520,
   SH = 382,
   SX = 40,
   SY = 100,
   GAP = 30,
   PI = Math.PI * 2;
+let H = 1800;
 const $ = (id) => document.getElementById(id),
   cv = $("cv"),
   c = cv.getContext("2d");
+const SB_URL = "https://urwlordnhdpazbuelpyz.supabase.co",
+  SB_KEY = "sb_publishable_t0xptNGp7XntJoO56OzjSg_vXA2Wao8",
+  sb = window.supabase ? window.supabase.createClient(SB_URL, SB_KEY) : null;
 // ===== 2. Daftar template (warna, bentuk slot, dekorasi) =====
 const T = [
   {
@@ -59,6 +62,7 @@ const T = [
 let cur = 0,
   photos = [null, null, null, null],
   overlay = null,
+  overlaySlots = null,
   busy = false,
   stream = null;
 // ===== 3. Menggambar strip di canvas (bentuk slot, background, foto, stiker) =====
@@ -159,48 +163,170 @@ function cover(img, x, y, w, h) {
     h,
   );
 }
-function draw() {
-  const t = T[cur];
-  c.clearRect(0, 0, W, H);
-  bg(t);
-  for (let i = 0; i < 4; i++) {
-    const y = SY + i * (SH + GAP),
-      s = t.shapes[i % t.shapes.length];
-    c.save();
-    path(s, SX, y, SW, SH);
-    c.lineWidth = 18;
-    c.lineJoin = "round";
-    c.strokeStyle = t.bd;
-    if (t.dash) c.setLineDash([22, 12]);
-    c.stroke();
-    c.setLineDash([]);
-    c.clip();
-    c.fillStyle = "#f4f4f4";
-    c.fillRect(SX, y, SW, SH);
-    if (photos[i]) cover(photos[i], SX, y, SW, SH);
-    else {
-      c.fillStyle = "#bbb";
-      c.font = "700 70px sans-serif";
-      c.textAlign = "center";
-      c.fillText(i + 1, SX + SW / 2, y + SH / 2 + 24);
+function detectOverlaySlots(img, targetW, targetH) {
+  const sw = 300,
+    sh = Math.max(1, Math.round((300 * targetH) / targetW));
+  const oc = document.createElement("canvas");
+  oc.width = sw;
+  oc.height = sh;
+  const ox = oc.getContext("2d", { willReadFrequently: true });
+  ox.drawImage(img, 0, 0, sw, sh);
+  const d = ox.getImageData(0, 0, sw, sh).data;
+  const isT = (p) => d[p * 4 + 3] < 128;
+  const ext = new Uint8Array(sw * sh);
+  const st = [];
+  const pushExt = (p) => {
+    if (!ext[p] && isT(p)) {
+      ext[p] = 1;
+      st.push(p);
     }
-    c.restore();
+  };
+  for (let x = 0; x < sw; x++) {
+    pushExt(x);
+    pushExt((sh - 1) * sw + x);
   }
-  c.textAlign = "center";
-  c.fillStyle = t.tc;
-  c.font = '800 46px "Trebuchet MS",sans-serif';
-  c.fillText("PHOTOBOOTH", W / 2, 66);
-  c.font = '600 24px "Trebuchet MS",sans-serif';
-  c.fillText(
-    new Date().toLocaleDateString("id-ID", {
-      day: "numeric",
-      month: "long",
-      year: "numeric",
-    }),
-    W / 2,
-    H - 34,
-  );
-  if (overlay) c.drawImage(overlay, 0, 0, W, H);
+  for (let y = 0; y < sh; y++) {
+    pushExt(y * sw);
+    pushExt(y * sw + sw - 1);
+  }
+  while (st.length) {
+    const q = st.pop(),
+      x = q % sw;
+    if (x > 0) pushExt(q - 1);
+    if (x < sw - 1) pushExt(q + 1);
+    if (q >= sw) pushExt(q - sw);
+    if (q < sw * sh - sw) pushExt(q + sw);
+  }
+  const seen = new Uint8Array(sw * sh);
+  const boxes = [];
+  for (let p = 0; p < sw * sh; p++) {
+    if (ext[p] || seen[p] || !isT(p)) continue;
+    const qst = [p];
+    seen[p] = 1;
+    let x0 = sw,
+      y0 = sh,
+      x1 = 0,
+      y1 = 0,
+      a = 0;
+    while (qst.length) {
+      const q = qst.pop(),
+        x = q % sw,
+        y = (q / sw) | 0;
+      a++;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+      for (const r of [q - 1, q + 1, q - sw, q + sw]) {
+        if (
+          r >= 0 &&
+          r < sw * sh &&
+          !ext[r] &&
+          !seen[r] &&
+          isT(r) &&
+          Math.abs((r % sw) - x) < 2
+        ) {
+          seen[r] = 1;
+          qst.push(r);
+        }
+      }
+    }
+    if (x1 - x0 >= 10 && y1 - y0 >= 10 && a > sw * sh * 0.01) {
+      boxes.push({ x0, y0, x1, y1, a });
+    }
+  }
+  if (boxes.length) {
+    boxes.sort((a, b) => b.a - a.a);
+    const top = boxes.slice(0, 4);
+    top.sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
+    return top.map((b) => ({
+      x: Math.floor((b.x0 * targetW) / sw),
+      y: Math.floor((b.y0 * targetH) / sh),
+      w: Math.ceil(((b.x1 - b.x0 + 1) * targetW) / sw),
+      h: Math.ceil(((b.y1 - b.y0 + 1) * targetH) / sh),
+    }));
+  }
+  const padX = Math.round(targetW * 0.067),
+    padY = Math.round(targetH * 0.055),
+    gap = Math.round(targetH * 0.017),
+    slotW = targetW - padX * 2,
+    slotH = Math.max(40, Math.round((targetH - padY * 2 - gap * 3) / 4));
+  return Array.from({ length: 4 }, (_, i) => ({
+    x: padX,
+    y: padY + i * (slotH + gap),
+    w: slotW,
+    h: slotH,
+  }));
+}
+function draw() {
+  c.clearRect(0, 0, W, H);
+  if (overlay) {
+    c.fillStyle = "#ffffff";
+    c.fillRect(0, 0, W, H);
+    const slots = overlaySlots || detectOverlaySlots(overlay, W, H);
+    for (let i = 0; i < Math.min(4, slots.length); i++) {
+      const sl = slots[i],
+        bx = Math.max(0, sl.x - 2),
+        by = Math.max(0, sl.y - 2),
+        bw = Math.min(W - bx, sl.w + 4),
+        bh = Math.min(H - by, sl.h + 4);
+      c.save();
+      c.beginPath();
+      c.rect(bx, by, bw, bh);
+      c.clip();
+      c.fillStyle = "#f4f4f4";
+      c.fillRect(bx, by, bw, bh);
+      if (photos[i]) cover(photos[i], bx, by, bw, bh);
+      else {
+        c.fillStyle = "#bbb";
+        c.font = "700 70px sans-serif";
+        c.textAlign = "center";
+        c.fillText(i + 1, sl.x + sl.w / 2, sl.y + sl.h / 2 + 24);
+      }
+      c.restore();
+    }
+    c.drawImage(overlay, 0, 0, W, H);
+  } else {
+    const t = T[cur];
+    bg(t);
+    for (let i = 0; i < 4; i++) {
+      const y = SY + i * (SH + GAP),
+        s = t.shapes[i % t.shapes.length];
+      c.save();
+      path(s, SX, y, SW, SH);
+      c.lineWidth = 18;
+      c.lineJoin = "round";
+      c.strokeStyle = t.bd;
+      if (t.dash) c.setLineDash([22, 12]);
+      c.stroke();
+      c.setLineDash([]);
+      c.clip();
+      c.fillStyle = "#f4f4f4";
+      c.fillRect(SX, y, SW, SH);
+      if (photos[i]) cover(photos[i], SX, y, SW, SH);
+      else {
+        c.fillStyle = "#bbb";
+        c.font = "700 70px sans-serif";
+        c.textAlign = "center";
+        c.fillText(i + 1, SX + SW / 2, y + SH / 2 + 24);
+      }
+      c.restore();
+    }
+    c.textAlign = "center";
+    c.fillStyle = t.tc;
+    c.font = '800 46px "Trebuchet MS",sans-serif';
+    c.fillText("PHOTOBOOTH", W / 2, 66);
+    c.font = '600 24px "Trebuchet MS",sans-serif';
+    c.fillText(
+      new Date().toLocaleDateString("id-ID", {
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+      }),
+      W / 2,
+      H - 34,
+    );
+  }
   for (const s of stickers) {
     c.save();
     c.translate(s.x, s.y);
@@ -326,16 +452,33 @@ $("up").onchange = async (e) => {
 };
 $("ov").onchange = (e) => {
   const f = e.target.files[0];
+  e.target.value = "";
   if (!f) return;
+  const url = URL.createObjectURL(f);
   const im = new Image();
   im.onload = () => {
+    URL.revokeObjectURL(url);
     overlay = im;
+    H = Math.max(300, Math.min(3600, Math.round((W * im.height) / im.width)));
+    cv.width = W;
+    cv.height = H;
+    cv.style.aspectRatio = `${W} / ${H}`;
+    overlaySlots = detectOverlaySlots(im, W, H);
     draw();
   };
-  im.src = URL.createObjectURL(f);
+  im.onerror = () => {
+    URL.revokeObjectURL(url);
+    alert("Gagal membaca file template.");
+  };
+  im.src = url;
 };
 $("ovx").onclick = () => {
   overlay = null;
+  overlaySlots = null;
+  H = 1800;
+  cv.width = W;
+  cv.height = H;
+  cv.style.aspectRatio = "";
   draw();
 };
 $("done").onclick = () => {
@@ -349,14 +492,108 @@ let stickers = [],
   sel = -1,
   drag = false;
 const sh = (s) => (s.img.height * s.s) / s.img.width;
-function addPal(k) {
-  pal.push(k);
+function setStStatus(msg) {
+  const el = $("st-status");
+  if (el) el.textContent = msg || "";
+}
+function reindexPal() {
+  [...$("st").children].forEach((wrap, idx) => {
+    const im = wrap.querySelector("img");
+    if (im) im.dataset.i = idx;
+  });
+}
+function addPal(imgEl, id = null) {
+  const item = { id, img: imgEl };
+  pal.push(item);
+  const idx = pal.length - 1;
+  const wrap = document.createElement("div");
+  wrap.className = "st-item";
   const im = document.createElement("img");
-  im.src = k.toDataURL();
-  im.dataset.i = pal.length - 1;
-  im.style.cssText =
-    "width:100%;aspect-ratio:1;object-fit:contain;border:1px solid var(--bd);border-radius:10px;padding:3px;cursor:pointer;background:#fff";
-  $("st").appendChild(im);
+  im.src = imgEl instanceof HTMLCanvasElement ? imgEl.toDataURL("image/png") : imgEl.src;
+  im.dataset.i = idx;
+  const del = document.createElement("button");
+  del.type = "button";
+  del.className = "st-del";
+  del.title = "Hapus stiker";
+  del.textContent = "×";
+  del.onclick = async (ev) => {
+    ev.stopPropagation();
+    if (!confirm("Hapus stiker ini dari database?")) return;
+    const curIdx = +im.dataset.i;
+    const target = pal[curIdx];
+    if (target && target.id && sb) {
+      setStStatus("Menghapus stiker...");
+      const { error } = await sb.from("stickers").delete().eq("id", target.id);
+      if (error) {
+        setStStatus("Gagal menghapus stiker.");
+        return;
+      }
+    }
+    pal.splice(curIdx, 1);
+    wrap.remove();
+    reindexPal();
+    setStStatus(pal.length ? `${pal.length} stiker tersedia.` : "Belum ada stiker.");
+  };
+  wrap.appendChild(im);
+  wrap.appendChild(del);
+  $("st").appendChild(wrap);
+  return item;
+}
+function resizeSticker(k, maxDim = 400) {
+  const m = Math.max(k.width, k.height);
+  if (m <= maxDim) return k;
+  const r = maxDim / m,
+    out = document.createElement("canvas");
+  out.width = Math.max(1, Math.round(k.width * r));
+  out.height = Math.max(1, Math.round(k.height * r));
+  out.getContext("2d").drawImage(k, 0, 0, out.width, out.height);
+  return out;
+}
+async function saveSticker(k, item) {
+  if (!sb) return;
+  const dataUrl = k.toDataURL("image/png");
+  const { data, error } = await sb
+    .from("stickers")
+    .insert({ image_data: dataUrl })
+    .select("id")
+    .single();
+  if (!error && data) item.id = data.id;
+  else if (error) console.error("Gagal simpan stiker:", error);
+}
+async function loadStickers() {
+  if (!sb) {
+    setStStatus("Mode offline (database tidak terhubung).");
+    return;
+  }
+  setStStatus("Memuat stiker dari database...");
+  const { data, error } = await sb
+    .from("stickers")
+    .select("id, image_data")
+    .order("created_at", { ascending: true });
+  if (error) {
+    setStStatus("Gagal memuat stiker dari database.");
+    console.error(error);
+    return;
+  }
+  if (!data || !data.length) {
+    setStStatus("Belum ada stiker di database. Upload stiker untuk menyimpan.");
+    return;
+  }
+  await Promise.all(
+    data.map(
+      (row) =>
+        new Promise((resolve) => {
+          const im = new Image();
+          im.onload = () => {
+            addPal(im, row.id);
+            resolve();
+          };
+          im.onerror = () => resolve();
+          im.src = row.image_data;
+        }),
+    ),
+  );
+  setStStatus(`${pal.length} stiker dimuat dari database.`);
 }
 async function split(file) {
   const im = await createImageBitmap(file),
@@ -467,18 +704,25 @@ async function split(file) {
       if (p < cw * ch - cw) push(p + cw);
     }
     cx.putImageData(id, 0, 0);
-    addPal(k);
+    const small = resizeSticker(k);
+    const item = addPal(small);
+    await saveSticker(small, item);
   }
 }
 $("su").onchange = async (e) => {
-  for (const f of e.target.files) await split(f);
+  const files = [...e.target.files];
   e.target.value = "";
+  if (!files.length) return;
+  setStStatus("Memproses & menyimpan stiker...");
+  for (const f of files) await split(f);
+  setStStatus(`${pal.length} stiker tersimpan di database.`);
 };
 $("st").onclick = (e) => {
+  if (e.target.closest(".st-del")) return;
   const i = e.target.closest("img");
   if (!i) return;
   stickers.push({
-    img: pal[+i.dataset.i],
+    img: pal[+i.dataset.i].img,
     x: W / 2,
     y: H / 2,
     s: +$("sz").value,
@@ -623,3 +867,4 @@ $("pdf").onclick = async () => {
 draw();
 ui();
 cam();
+loadStickers();
